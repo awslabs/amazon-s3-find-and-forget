@@ -36,6 +36,14 @@ with patch.dict(
 pytestmark = [pytest.mark.unit, pytest.mark.ecs_tasks]
 
 
+@pytest.fixture(autouse=True)
+def no_retry_backoff_sleep():
+    """The read block retries transient errors with exponential backoff. Skip the
+    real sleeps so error-injection tests don't wait ~2.5 min per retry cycle."""
+    with patch("tenacity.nap.time.sleep", MagicMock()):
+        yield
+
+
 def get_list_object_versions_error():
     return ClientError(
         {
@@ -524,10 +532,18 @@ def test_it_validates_messages_with_invalid_body(mock_error_handler):
 @patch("backend.ecs_tasks.delete_files.main.handle_error")
 def test_it_handles_s3_permission_issues(mock_error_handler, mock_fs, message_stub):
     mock_fs.S3FileSystem.return_value = mock_fs
-    mock_fs.open_input_stream.side_effect = ClientError({}, "GetObject")
+    # A permission error (403 AccessDenied) is permanent -> fails without retry.
+    mock_fs.open_input_stream.side_effect = ClientError(
+        {
+            "Error": {"Code": "AccessDenied"},
+            "ResponseMetadata": {"HTTPStatusCode": 403},
+        },
+        "GetObject",
+    )
     # Act
     execute("https://queue/url", message_stub(), "receipt_handle")
     # Assert
+    assert mock_fs.open_input_stream.call_count == 1
     msg = mock_error_handler.call_args[0][2]
     assert msg.startswith("ClientError:")
 
@@ -543,15 +559,298 @@ def test_it_handles_s3_permission_issues(mock_error_handler, mock_fs, message_st
 @patch("backend.ecs_tasks.delete_files.main.handle_error")
 @patch("backend.ecs_tasks.delete_files.main.build_matches", MagicMock())
 def test_it_handles_io_errors(mock_error_handler, mock_fs, message_stub):
-    # Arrange
+    # Arrange: an unclassified IOError is treated as transient (retry-unless-
+    # permanent), retried, then fails with the same message once exhausted.
     mock_fs.S3FileSystem.return_value = mock_fs
     mock_fs.open_input_stream.side_effect = IOError("an error")
     # Act
     execute("https://queue/url", message_stub(), "receipt_handle")
     # Assert
+    assert mock_fs.open_input_stream.call_count > 1
     mock_error_handler.assert_called_with(
         ANY, ANY, "Unable to retrieve object: an error"
     )
+
+
+def _incomplete_read_error():
+    """The IncompleteRead / connection-broken error observed in prod. It is an
+    http.client.HTTPException, NOT an OSError, so it must be caught by the
+    retry-unless-permanent policy rather than a type gate."""
+    from http.client import IncompleteRead
+
+    # partial arg is bytes-like (repr calls len() on it)
+    return IncompleteRead(b"\x00" * 260495, 104975257)
+
+
+@pytest.mark.parametrize(
+    "exception",
+    [
+        # pyarrow OSErrors (throttling / corruption / connection drops)
+        IOError(
+            "AWS Error SLOW_DOWN during GetObject: Please reduce your request rate."
+        ),
+        IOError(
+            "AWS Error UNKNOWN (HTTP status 503) during HeadObject: No response body."
+        ),
+        IOError("AWS Error VALIDATION during GetObject: Response checksums mismatch"),
+        IOError("AWS Error SERVICE_UNAVAILABLE during GetObject operation"),
+        IOError("Connection reset by peer"),
+        # botocore/http streaming errors that are NOT OSError subclasses
+        _incomplete_read_error(),
+        Exception(
+            "Connection broken: IncompleteRead(260495 bytes read, 104975257 more expected)"
+        ),
+        # transient ClientError (5xx / throttling) -> retry
+        ClientError(
+            {
+                "Error": {"Code": "SlowDown"},
+                "ResponseMetadata": {"HTTPStatusCode": 503},
+            },
+            "GetObject",
+        ),
+        ClientError(
+            {
+                "Error": {"Code": "InternalError"},
+                "ResponseMetadata": {"HTTPStatusCode": 500},
+            },
+            "GetObject",
+        ),
+        ClientError(
+            {
+                "Error": {"Code": "ThrottlingException"},
+                "ResponseMetadata": {"HTTPStatusCode": 429},
+            },
+            "GetObject",
+        ),
+        # RequestTimeout is HTTP 400 but AWS documents it as retryable: the
+        # retryable-code carve-out must win over the 400 permanent-status blanket.
+        ClientError(
+            {
+                "Error": {"Code": "RequestTimeout"},
+                "ResponseMetadata": {"HTTPStatusCode": 400},
+            },
+            "GetObject",
+        ),
+        # OperationAborted is a 409 concurrent-conflict that is retryable.
+        ClientError(
+            {
+                "Error": {"Code": "OperationAborted"},
+                "ResponseMetadata": {"HTTPStatusCode": 409},
+            },
+            "GetObject",
+        ),
+    ],
+)
+def test_it_retries_transient_and_unknown_read_errors(exception):
+    from backend.ecs_tasks.delete_files.main import is_retryable_read_error
+
+    assert is_retryable_read_error(exception) is True
+
+
+@pytest.mark.parametrize(
+    "exception",
+    [
+        # permanent AWS conditions (auth / not-found) via structured ClientError
+        ClientError(
+            {
+                "Error": {"Code": "AccessDenied"},
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+            },
+            "GetObject",
+        ),
+        ClientError(
+            {
+                "Error": {"Code": "NoSuchKey"},
+                "ResponseMetadata": {"HTTPStatusCode": 404},
+            },
+            "HeadObject",
+        ),
+        # permanent conditions surfaced by pyarrow as OSError message
+        IOError("AWS Error ACCESS_DENIED during GetObject operation"),
+        IOError("AWS Error (HTTP status 404) during HeadObject: no such key"),
+        # local/logic errors and corrupt data are permanent (bugs / bad parquet)
+        ValueError("no rows required deletion"),
+        KeyError("Columns"),
+        MemoryError("Insufficient memory"),
+        ArrowException("Invalid parquet file"),
+        # not-found is handled by the ignore-not-found path, not retried here
+        FileNotFoundError("missing"),
+    ],
+)
+def test_it_does_not_retry_permanent_read_errors(exception):
+    from backend.ecs_tasks.delete_files.main import is_retryable_read_error
+
+    assert is_retryable_read_error(exception) is False
+
+
+@patch.dict(os.environ, {"JobTable": "test"})
+@patch(
+    "backend.ecs_tasks.delete_files.main.validate_bucket_versioning",
+    MagicMock(return_value=True),
+)
+@patch("backend.ecs_tasks.delete_files.main.validate_message", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.get_queue", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.verify_object_versions_integrity")
+@patch("backend.ecs_tasks.delete_files.main.get_session")
+@patch("backend.ecs_tasks.delete_files.main.pa.fs")
+@patch("backend.ecs_tasks.delete_files.main.delete_matches_from_file")
+@patch("backend.ecs_tasks.delete_files.main.emit_deletion_event")
+@patch("backend.ecs_tasks.delete_files.main.save")
+@patch("backend.ecs_tasks.delete_files.main.get_object_info")
+@patch("backend.ecs_tasks.delete_files.main.build_matches")
+def test_it_retries_manifest_fetch_incomplete_read(
+    mock_build_matches,
+    mock_get_object_info,
+    mock_save,
+    mock_emit,
+    mock_delete,
+    mock_fs,
+    mock_session,
+    mock_verify_integrity,
+    message_stub,
+):
+    # The manifest fetch (build_matches) is now INSIDE the retried read block.
+    # Simulate a mid-stream IncompleteRead on the manifest that clears on retry.
+    from http.client import IncompleteRead
+
+    column = {"Column": "customer_id", "MatchIds": set(["12345"])}
+    mock_build_matches.side_effect = [
+        Exception(
+            "An error occurred while reading from response stream: "
+            "('Connection broken: IncompleteRead(260495 bytes read, "
+            "104975257 more expected)', ...)"
+        ),
+        [column],
+    ]
+    mock_fs.S3FileSystem.return_value = mock_fs
+    mock_file = MagicMock()
+    mock_file.metadata.return_value = {
+        "VersionId": b"abc123",
+        "Content-Length": b"5558",
+    }
+    mock_fs.open_input_stream.return_value.__enter__.return_value = mock_file
+    mock_get_object_info.return_value = {"Metadata": {}}, None
+    mock_save.return_value = "new_version123"
+    mock_delete.return_value = pa.BufferOutputStream(), {"DeletedRows": 1}
+    # Act
+    execute("https://queue/url", message_stub(), "receipt_handle")
+    # Assert: manifest fetch retried (2 calls) then the object was processed once
+    assert mock_build_matches.call_count == 2
+    mock_save.assert_called_once()
+    mock_emit.assert_called_once()
+
+
+@patch.dict(os.environ, {"JobTable": "test"})
+@patch(
+    "backend.ecs_tasks.delete_files.main.validate_bucket_versioning",
+    MagicMock(return_value=True),
+)
+@patch("backend.ecs_tasks.delete_files.main.validate_message", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.get_queue", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.verify_object_versions_integrity")
+@patch("backend.ecs_tasks.delete_files.main.get_session")
+@patch("backend.ecs_tasks.delete_files.main.pa.fs")
+@patch("backend.ecs_tasks.delete_files.main.delete_matches_from_file")
+@patch("backend.ecs_tasks.delete_files.main.emit_deletion_event")
+@patch("backend.ecs_tasks.delete_files.main.save")
+@patch("backend.ecs_tasks.delete_files.main.build_matches")
+@patch("backend.ecs_tasks.delete_files.main.get_object_info")
+def test_it_retries_transient_read_error_then_succeeds(
+    mock_get_object_info,
+    mock_build_matches,
+    mock_save,
+    mock_emit,
+    mock_delete,
+    mock_fs,
+    mock_session,
+    mock_verify_integrity,
+    message_stub,
+):
+    # Arrange: first read attempt throttled (SLOW_DOWN), second succeeds
+    column = {"Column": "customer_id", "MatchIds": set(["12345"])}
+    mock_build_matches.return_value = [column]
+    mock_fs.S3FileSystem.return_value = mock_fs
+    mock_file = MagicMock()
+    mock_file.metadata.return_value = {
+        "VersionId": b"abc123",
+        "Content-Length": b"5558",
+    }
+    throttle = IOError(
+        "AWS Error SLOW_DOWN during GetObject operation: Please reduce your request rate."
+    )
+    mock_fs.open_input_stream.side_effect = [
+        throttle,
+        MagicMock(__enter__=MagicMock(return_value=mock_file), __exit__=MagicMock()),
+    ]
+    mock_get_object_info.return_value = {"Metadata": {}}, None
+    mock_save.return_value = "new_version123"
+    mock_delete.return_value = pa.BufferOutputStream(), {"DeletedRows": 1}
+    # Act (patch sleep so the exponential backoff does not slow the test)
+    with patch("tenacity.nap.time.sleep", MagicMock()):
+        execute("https://queue/url", message_stub(), "receipt_handle")
+    # Assert: retried the read, then completed the write exactly once
+    assert mock_fs.open_input_stream.call_count == 2
+    mock_save.assert_called_once()
+    mock_emit.assert_called_once()
+
+
+@patch.dict(os.environ, {"JobTable": "test"})
+@patch("backend.ecs_tasks.delete_files.main.get_queue", MagicMock())
+@patch(
+    "backend.ecs_tasks.delete_files.main.validate_bucket_versioning",
+    MagicMock(return_value=True),
+)
+@patch("backend.ecs_tasks.delete_files.main.get_session", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.save")
+@patch("backend.ecs_tasks.delete_files.main.pa.fs")
+@patch("backend.ecs_tasks.delete_files.main.handle_error")
+@patch("backend.ecs_tasks.delete_files.main.build_matches", MagicMock())
+def test_it_fails_after_exhausting_transient_retries(
+    mock_error_handler, mock_fs, mock_save, message_stub
+):
+    # Arrange: every read attempt is throttled
+    mock_fs.S3FileSystem.return_value = mock_fs
+    mock_fs.open_input_stream.side_effect = IOError(
+        "AWS Error SLOW_DOWN during GetObject operation: Please reduce your request rate."
+    )
+    # Act
+    with patch("tenacity.nap.time.sleep", MagicMock()):
+        execute("https://queue/url", message_stub(), "receipt_handle")
+    # Assert: retried multiple times, never wrote, then failed with the same message
+    assert mock_fs.open_input_stream.call_count > 1
+    mock_save.assert_not_called()
+    msg = mock_error_handler.call_args[0][2]
+    assert msg.startswith("Unable to retrieve object:")
+
+
+@patch.dict(os.environ, {"JobTable": "test"})
+@patch("backend.ecs_tasks.delete_files.main.get_queue", MagicMock())
+@patch(
+    "backend.ecs_tasks.delete_files.main.validate_bucket_versioning",
+    MagicMock(return_value=True),
+)
+@patch("backend.ecs_tasks.delete_files.main.get_session", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.pa.fs")
+@patch("backend.ecs_tasks.delete_files.main.handle_error")
+@patch("backend.ecs_tasks.delete_files.main.build_matches", MagicMock())
+def test_it_does_not_retry_permanent_access_denied(
+    mock_error_handler, mock_fs, message_stub
+):
+    # Arrange: a permanent AccessDenied must NOT be retried -> single attempt
+    mock_fs.S3FileSystem.return_value = mock_fs
+    mock_fs.open_input_stream.side_effect = ClientError(
+        {
+            "Error": {"Code": "AccessDenied"},
+            "ResponseMetadata": {"HTTPStatusCode": 403},
+        },
+        "GetObject",
+    )
+    # Act
+    execute("https://queue/url", message_stub(), "receipt_handle")
+    # Assert: failed fast on the first attempt, no retries
+    assert mock_fs.open_input_stream.call_count == 1
+    msg = mock_error_handler.call_args[0][2]
+    assert msg.startswith("ClientError:")
 
 
 @patch.dict(os.environ, {"JobTable": "test"})
@@ -698,12 +997,14 @@ def test_it_handles_not_found_error(mock_error_handler, mock_fs, message_stub):
 @patch("backend.ecs_tasks.delete_files.main.handle_error")
 @patch("backend.ecs_tasks.delete_files.main.build_matches", MagicMock())
 def test_it_handles_generic_error(mock_error_handler, mock_fs, message_stub):
-    # Arrange
+    # Arrange: an unclassified RuntimeError is treated as transient, retried,
+    # then reported once exhausted.
     mock_fs.S3FileSystem.return_value = mock_fs
     mock_fs.open_input_stream.side_effect = RuntimeError("Some Error")
     # Act
     execute("https://queue/url", message_stub(), "receipt_handle")
     # Assert
+    assert mock_fs.open_input_stream.call_count > 1
     mock_error_handler.assert_called_with(
         ANY, ANY, "Unknown error during message processing: Some Error"
     )
