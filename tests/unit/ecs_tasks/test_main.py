@@ -617,6 +617,10 @@ def _client_error(code, status, operation="GetObject"):
         # pyarrow auth/not-found surface as plain OSError: retried (cheap, fails
         # at HEAD before any download)
         IOError("AWS Error ACCESS_DENIED during GetObject operation"),
+        # Arrow reports codec corruption as OSError; indistinguishable from a
+        # network error by type, so it is retried (bounded) by design
+        IOError("Truncated compressed stream"),
+        IOError("Corrupt snappy compressed data."),
         # botocore / http / urllib3 streaming and connection errors
         _incomplete_read_error(),
         ResponseStreamingError(
@@ -789,6 +793,58 @@ def test_it_retries_transient_read_error_then_succeeds(
     assert mock_fs.open_input_stream.call_count == 2
     mock_save.assert_called_once()
     mock_emit.assert_called_once()
+
+
+@patch.dict(os.environ, {"JobTable": "test"})
+@patch(
+    "backend.ecs_tasks.delete_files.main.validate_bucket_versioning",
+    MagicMock(return_value=True),
+)
+@patch("backend.ecs_tasks.delete_files.main.validate_message", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.get_queue", MagicMock())
+@patch("backend.ecs_tasks.delete_files.main.verify_object_versions_integrity")
+@patch("backend.ecs_tasks.delete_files.main.get_session")
+@patch("backend.ecs_tasks.delete_files.main.pa.fs")
+@patch("backend.ecs_tasks.delete_files.main.delete_matches_from_file")
+@patch("backend.ecs_tasks.delete_files.main.emit_deletion_event")
+@patch("backend.ecs_tasks.delete_files.main.save")
+@patch("backend.ecs_tasks.delete_files.main.build_matches")
+@patch("backend.ecs_tasks.delete_files.main.get_object_info")
+def test_it_uses_the_same_s3_client_for_read_and_save(
+    mock_get_object_info,
+    mock_build_matches,
+    mock_save,
+    mock_emit,
+    mock_delete,
+    mock_fs,
+    mock_session,
+    mock_verify_integrity,
+    message_stub,
+):
+    # get_object_info / get_requester_payment are lru_cached with the client in
+    # the key: the read block and save() must share the S3 client so save()
+    # reuses the cached HeadObject / GetBucketRequestPayment results instead of
+    # making extra (un-retried) calls.
+    mock_session.return_value.client.side_effect = lambda *a, **kw: MagicMock()
+    mock_build_matches.return_value = [
+        {"Column": "customer_id", "MatchIds": set(["12345"])}
+    ]
+    mock_fs.S3FileSystem.return_value = mock_fs
+    mock_file = MagicMock()
+    mock_file.metadata.return_value = {
+        "VersionId": b"abc123",
+        "Content-Length": b"5558",
+    }
+    mock_fs.open_input_stream.return_value.__enter__.return_value = mock_file
+    mock_get_object_info.return_value = {"Metadata": {}}, None
+    mock_save.return_value = "new_version123"
+    mock_delete.return_value = pa.BufferOutputStream(), {"DeletedRows": 1}
+    # Act
+    execute("https://queue/url", message_stub(), "receipt_handle")
+    # Assert
+    read_s3_client = mock_get_object_info.call_args[0][0]
+    save_s3_client = mock_save.call_args[0][0]
+    assert read_s3_client is save_s3_client
 
 
 @patch.dict(os.environ, {"JobTable": "test"})

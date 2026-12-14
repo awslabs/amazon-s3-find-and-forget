@@ -49,12 +49,14 @@ from s3 import (
 FIVE_MB = 5 * 2**20
 ROLE_SESSION_NAME = "s3f2"
 
-# Per-request retries for the AWS SDK clients (boto3 + pyarrow). "standard" mode
+# Per-request retries for the read-side SDK clients: the pyarrow S3 filesystem
+# (object download) and the KMS client used for CSE decrypt. "standard" mode
 # retries throttling (SlowDown / 503), 5xx and transient connection errors with
 # exponential backoff. ("adaptive" would add nothing: each message runs in a
 # fresh process with a fresh client, so its rate limiter has no history.)
-# Note: the manifest fetch goes through the module-level client in boto_utils
-# and keeps botocore's defaults; it is covered by the outer retry below.
+# The boto3 S3 client and the manifest fetch (module-level client in boto_utils)
+# keep botocore's defaults; within the read block they are covered by the outer
+# retry below.
 SDK_MAX_ATTEMPTS = int(os.getenv("S3_SDK_MAX_ATTEMPTS", 10))
 BOTO_RETRY_CONFIG = Config(
     retries={"max_attempts": SDK_MAX_ATTEMPTS, "mode": "standard"}
@@ -79,9 +81,12 @@ READ_MAX_RETRY_SECONDS = int(os.getenv("S3_READ_MAX_RETRY_SECONDS", 3600))
 # side-effect free: it finishes before any new object version is written, so
 # re-running it can never corrupt data or object/version integrity.
 #
-# Only transport-level failures are retried (allowlist). Everything else --
-# logic errors, corrupt parquet (ArrowInvalid), CSE decrypt failures and
-# non-5xx/429 ClientErrors -- fails on the first attempt.
+# Only transport-level failures are retried (allowlist). Logic errors,
+# structurally corrupt parquet (ArrowInvalid: truncated file, damaged footer),
+# CSE decrypt failures and non-5xx/429 ClientErrors fail on the first attempt.
+# Note: Arrow reports codec failures (corrupt snappy/gzip pages, truncated or
+# non-gzip .gz JSON) as OSError, which can't be told apart from a network error
+# by type, so those are retried too -- bounded by READ_MAX_ATTEMPTS.
 RETRYABLE_READ_EXCEPTIONS = (
     OSError,  # pyarrow S3: 503 / SlowDown / checksum mismatch / conn reset
     BotoCoreError,  # botocore transport, incl. ResponseStreamingError
@@ -281,8 +286,9 @@ def execute(queue_url, message_body, receipt_handle):
         # re-encrypt) keeps the default SDK retry behaviour.
         client = session.client("s3")
         kms_client = session.client("kms")
-        # The side-effect-free read block gets the extended SDK retry config.
-        read_client = session.client("s3", config=BOTO_RETRY_CONFIG)
+        # The read block shares `client` for S3 so the lru_cached HeadObject /
+        # GetBucketRequestPayment results are reused by save(); its S3 calls are
+        # covered by the outer retry. Only CSE decrypt gets the extended config.
         read_kms_client = session.client("kms", config=BOTO_RETRY_CONFIG)
         cols, object_path, job_id, file_format, manifest_object = itemgetter(
             "Columns", "Object", "JobId", "Format", "Manifest"
@@ -305,7 +311,7 @@ def execute(queue_url, message_body, receipt_handle):
         out_sink, stats, source_version, metadata, is_encrypted = (
             read_and_delete_matches(
                 s3,
-                read_client,
+                client,
                 read_kms_client,
                 input_bucket,
                 input_key,
