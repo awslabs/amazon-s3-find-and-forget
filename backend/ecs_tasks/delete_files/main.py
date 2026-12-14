@@ -9,10 +9,11 @@ from multiprocessing import cpu_count, get_context
 from operator import itemgetter
 
 import boto3
+from http.client import HTTPException
 import pyarrow as pa
 from boto_utils import get_session, json_lines_iterator, parse_s3_url
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from pyarrow.lib import ArrowException
 from tenacity import (
     retry,
@@ -22,6 +23,7 @@ from tenacity import (
     stop_after_delay,
     before_sleep_log,
 )
+from urllib3.exceptions import HTTPError as URLLib3HTTPError
 
 from cse import decrypt, encrypt, is_kms_cse_encrypted
 from events import (
@@ -47,90 +49,48 @@ from s3 import (
 FIVE_MB = 5 * 2**20
 ROLE_SESSION_NAME = "s3f2"
 
-# Retry attempts for the AWS SDK clients (boto3 + pyarrow). "adaptive" mode adds
-# client-side rate limiting that backs off the request rate when S3 signals
-# throttling (SlowDown / 503). These handle the fine-grained, per-request retries.
+# Per-request retries for the AWS SDK clients (boto3 + pyarrow). "standard" mode
+# retries throttling (SlowDown / 503), 5xx and transient connection errors with
+# exponential backoff. ("adaptive" would add nothing: each message runs in a
+# fresh process with a fresh client, so its rate limiter has no history.)
+# Note: the manifest fetch goes through the module-level client in boto_utils
+# and keeps botocore's defaults; it is covered by the outer retry below.
 SDK_MAX_ATTEMPTS = int(os.getenv("S3_SDK_MAX_ATTEMPTS", 10))
 BOTO_RETRY_CONFIG = Config(
-    retries={"max_attempts": SDK_MAX_ATTEMPTS, "mode": "adaptive"}
+    retries={"max_attempts": SDK_MAX_ATTEMPTS, "mode": "standard"}
 )
 
-# Outer application-level retry around the whole read block. Kept SMALL and
-# independent of the SDK attempts to avoid multiplicative amplification
-# (SDK ~10x per attempt * a large outer count = ~100 underlying attempts). The
-# SDK does fine-grained retries; this just re-runs the block for failures the
-# SDK can't recover from (e.g. a mid-stream IncompleteRead, which botocore does
-# not retry once the API call has "succeeded" and the body is being consumed).
-READ_MAX_ATTEMPTS = int(os.getenv("S3_READ_MAX_ATTEMPTS", 4))
-# Hard wall-clock bound for the outer retry. Must stay comfortably under the
-# DelObjQ SQS VisibilityTimeout so a message is never re-delivered to a second
-# worker while this one is still retrying.
-READ_MAX_RETRY_SECONDS = int(os.getenv("S3_READ_MAX_RETRY_SECONDS", 300))
+# Outer application-level retry around the whole read block. The SDK does the
+# fine-grained per-request retries (SDK_MAX_ATTEMPTS); this re-runs the block
+# for failures the SDK can't recover from, e.g. a mid-stream IncompleteRead,
+# which botocore does not retry once the body is being consumed.
+# The two multiply: a persistently throttled request is attempted up to
+# READ_MAX_ATTEMPTS * SDK_MAX_ATTEMPTS times (3 * 10 = 30, roughly 3-4 minutes
+# with SDK backoff) before the object fails.
+READ_MAX_ATTEMPTS = int(os.getenv("S3_READ_MAX_ATTEMPTS", 3))
+# Wall-clock bound for the outer retry, measured from the START of the first
+# attempt (including download/redaction time). It does not interrupt a running
+# attempt; it only stops a NEW attempt from starting once exceeded. Set well
+# below the DelObjQ VisibilityTimeout (10800s) so that even a late final
+# attempt finishes before the message could be re-delivered to another worker.
+READ_MAX_RETRY_SECONDS = int(os.getenv("S3_READ_MAX_RETRY_SECONDS", 3600))
 
-# The read/download of the source object (HeadObject / GetObject / decrypt) is
-# strictly side-effect free: it runs BEFORE any new object version is written,
-# so retrying it can never corrupt data or object/version integrity.
+# The read block (manifest fetch, HeadObject/GetObject, decrypt, redaction) is
+# side-effect free: it finishes before any new object version is written, so
+# re-running it can never corrupt data or object/version integrity.
 #
-#RETRY BY DEFAULT, refusing to retry
-# only a small, stable denylist of errors that are clearly PERMANENT . New transient network/streaming failures are then
-# absorbed automatically. 5xx / 503 SlowDown /
-# throttling / connection errors are retryable with exponential backoff, while
-# auth (403) and not-found (404) are permanent.
-
-# AWS S3/KMS error codes that are permanent for a read (retrying won't help).
-# Includes bare numeric HTTP codes because pyarrow/botocore sometimes surface
-# the HTTP status as the error Code (e.g. "404" for a HeadObject not-found).
-PERMANENT_S3_ERROR_CODES = {
-    "AccessDenied",
-    "AllAccessDisabled",
-    "InvalidAccessKeyId",
-    "SignatureDoesNotMatch",
-    "NoSuchBucket",
-    "NoSuchKey",
-    "NoSuchVersion",
-    "MethodNotAllowed",
-    "InvalidObjectState",
-    "KMS.DisabledException",
-    "KMS.AccessDeniedException",
-    "AccessDeniedException",
-    "400",
-    "401",
-    "403",
-    "404",
-    "405",
-    "409",
-}
-# HTTP status codes that are permanent client errors for a read
-# (auth / not-found / bad-request / conflict). 429 and 5xx are transient.
-PERMANENT_S3_STATUS_CODES = {400, 401, 403, 404, 405, 409}
-
-# AWS error codes that are RETRYABLE despite carrying a permanent-looking status
-# (e.g. RequestTimeout is HTTP 400 but AWS says to retry; OperationAborted is 409
-# from a concurrent conflict and is retryable). Checked before the status blanket.
-RETRYABLE_S3_ERROR_CODES = {
-    "RequestTimeout",
-    "RequestTimeoutException",
-    "OperationAborted",
-    "InternalError",
-    "SlowDown",
-    "ServiceUnavailable",
-    "ThrottlingException",
-    "Throttling",
-    "RequestThrottled",
-    "RequestThrottledException",
-}
-
-# Local/logic exception types: a bug or unrecoverable local condition, not a
-# transient S3/network issue -> never retry.
-PERMANENT_EXCEPTION_TYPES = (
-    KeyError,
-    ValueError,
-    TypeError,
-    AttributeError,
-    ImportError,
-    NotImplementedError,
-    MemoryError,  # a bigger object won't fit on retry
+# Only transport-level failures are retried (allowlist). Everything else --
+# logic errors, corrupt parquet (ArrowInvalid), CSE decrypt failures and
+# non-5xx/429 ClientErrors -- fails on the first attempt.
+RETRYABLE_READ_EXCEPTIONS = (
+    OSError,  # pyarrow S3: 503 / SlowDown / checksum mismatch / conn reset
+    BotoCoreError,  # botocore transport, incl. ResponseStreamingError
+    HTTPException,  # http.client.IncompleteRead on a streamed body
+    URLLib3HTTPError,  # urllib3 ProtocolError if it escapes unwrapped
 )
+# OSError subclasses that are permanent for a read. FileNotFoundError keeps the
+# existing ignore-not-found handling in execute() working.
+NON_RETRYABLE_READ_EXCEPTIONS = (FileNotFoundError, PermissionError)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("LOG_LEVEL", logging.INFO))
@@ -140,68 +100,21 @@ handler.setFormatter(formatter)
 logger.addHandler(handler)
 
 
-def is_permanent_read_error(exception):
-    """
-    True only for errors that are clearly PERMANENT for a read (retrying will
-    never succeed): auth, not-found, bad-request, corrupt data, or a local bug.
-    Everything else is treated as transient. Classified by STABLE, structured
-    signals (exception type, AWS error code, HTTP status)
-    """
-    # Corrupt/unreadable parquet is a permanent data problem.
-    if isinstance(exception, ArrowException):
-        return True
-
-    # Local/logic errors are bugs, not transient S3 conditions.
-    if isinstance(exception, PERMANENT_EXCEPTION_TYPES):
-        return True
-
-    # botocore ClientError carries a structured AWS error code + HTTP status.
-    if isinstance(exception, ClientError):
-        code = exception.response.get("Error", {}).get("Code", "")
-        status = exception.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        # Retryable codes win even when the status looks permanent, e.g.
-        # RequestTimeout is HTTP 400 but AWS documents it as retryable.
-        if code in RETRYABLE_S3_ERROR_CODES:
-            return False
-        if code in PERMANENT_S3_ERROR_CODES:
-            return True
-        if status in PERMANENT_S3_STATUS_CODES:
-            return True
-        # 429 / 5xx / throttling ClientErrors are transient -> retry.
-        return False
-
-    # pyarrow surfaces S3 errors as OSError with the AWS code only in the
-    # message (no structured fields). Treat auth/not-found as permanent;
-    # everything else (SLOW_DOWN, 503, checksum mismatch, connection drops, ...)
-    # is transient.
-    message = str(exception).lower()
-    permanent_markers = (
-        "access denied",
-        "access_denied",
-        "accessdenied",
-        "forbidden",
-        "http status 400",
-        "http status 401",
-        "http status 403",
-        "http status 404",
-        "no such key",
-        "no_such_key",
-        "nosuchkey",
-        "no such bucket",
-        "nosuchbucket",
-    )
-    return any(marker in message for marker in permanent_markers)
-
-
 def is_retryable_read_error(exception):
     """
-    Retry-unless-permanent policy for the side-effect-free read block: retry any
-    error that is not on the permanent denylist. FileNotFoundError is excluded so
-    the existing ignore-not-found handling in execute() still applies.
+    Allowlist for the side-effect-free read block: retry only transport-level
+    failures (see RETRYABLE_READ_EXCEPTIONS) and throttling/server-error
+    ClientErrors.
     """
-    if isinstance(exception, FileNotFoundError):
+    if isinstance(exception, NON_RETRYABLE_READ_EXCEPTIONS):
         return False
-    return not is_permanent_read_error(exception)
+    if isinstance(exception, ClientError):
+        # botocore has already retried these. One more outer pass only for
+        # throttling / server errors: the manifest fetch uses the module-level
+        # client with the default SDK retry config, and every task reads it.
+        status = exception.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+        return status >= 500 or status == 429
+    return isinstance(exception, RETRYABLE_READ_EXCEPTIONS)
 
 
 def handle_error(
@@ -293,9 +206,9 @@ def build_matches(cols, manifest_object):
     # whole prefix at once, so many workers fail simultaneously; without jitter
     # they would all retry in lockstep and re-create the thundering herd.
     wait=wait_random_exponential(multiplier=1, max=30),
-    # Bounded by BOTH an attempt count and a total wall-clock, whichever comes
-    # first. The wall-clock cap keeps us well under the SQS visibility timeout so
-    # a message is never re-delivered to a second worker mid-retry.
+    # Bounded by BOTH an attempt count and a total wall-clock (see
+    # READ_MAX_RETRY_SECONDS), whichever comes first. The cap is generous so
+    # slow (large) objects still get retried.
     stop=(
         stop_after_attempt(READ_MAX_ATTEMPTS) | stop_after_delay(READ_MAX_RETRY_SECONDS)
     ),
@@ -364,8 +277,13 @@ def execute(queue_url, message_body, receipt_handle):
         body = json.loads(message_body)
         session = get_session(body.get("RoleArn"), ROLE_SESSION_NAME)
         ignore_not_found_exceptions = body.get("IgnoreObjectNotFoundExceptions", False)
-        client = session.client("s3", config=BOTO_RETRY_CONFIG)
-        kms_client = session.client("kms", config=BOTO_RETRY_CONFIG)
+        # Write path (upload, ACL restore, integrity check, old-version delete,
+        # re-encrypt) keeps the default SDK retry behaviour.
+        client = session.client("s3")
+        kms_client = session.client("kms")
+        # The side-effect-free read block gets the extended SDK retry config.
+        read_client = session.client("s3", config=BOTO_RETRY_CONFIG)
+        read_kms_client = session.client("kms", config=BOTO_RETRY_CONFIG)
         cols, object_path, job_id, file_format, manifest_object = itemgetter(
             "Columns", "Object", "JobId", "Format", "Manifest"
         )(body)
@@ -387,8 +305,8 @@ def execute(queue_url, message_body, receipt_handle):
         out_sink, stats, source_version, metadata, is_encrypted = (
             read_and_delete_matches(
                 s3,
-                client,
-                kms_client,
+                read_client,
+                read_kms_client,
                 input_bucket,
                 input_key,
                 object_path,
