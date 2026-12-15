@@ -1,7 +1,46 @@
 # Change Log
 
-## Unreleased
+## v0.77 (2026-12-15)
 
+- [#505](https://github.com/awslabs/amazon-s3-find-and-forget/pull/505): Retry
+  transient S3 read errors (503 SlowDown, dropped connections, incomplete reads)
+  in the Forget-phase delete task before any write happens, and raise the
+  pyarrow S3 retry attempts from 3 to 10, so that a single transient error no
+  longer results in a `FORGET_PARTIALLY_FAILED` job
+- [#481](https://github.com/awslabs/amazon-s3-find-and-forget/pull/481): Bump
+  proxy-addr from 2.0.7 to 2.0.8
+- [#480](https://github.com/awslabs/amazon-s3-find-and-forget/pull/480): Bump
+  compression from 1.8.1 to 1.8.2
+- [#479](https://github.com/awslabs/amazon-s3-find-and-forget/pull/479): Bump
+  source-map-js from 1.2.1 to 1.2.2
+- [#478](https://github.com/awslabs/amazon-s3-find-and-forget/pull/478): Bump
+  shell-quote from 1.8.4 to 1.12.0
+- [#477](https://github.com/awslabs/amazon-s3-find-and-forget/pull/477): Bump
+  fast-uri from 3.1.2 to 3.1.8
+- [#476](https://github.com/awslabs/amazon-s3-find-and-forget/pull/476): Bump
+  brace-expansion
+- [#474](https://github.com/awslabs/amazon-s3-find-and-forget/pull/474): Bump
+  colord from 2.9.2 to 2.10.0
+- [#473](https://github.com/awslabs/amazon-s3-find-and-forget/pull/473): Bump
+  js-yaml
+- [#472](https://github.com/awslabs/amazon-s3-find-and-forget/pull/472): Bump
+  baseline-browser-mapping from 2.10.36 to 2.11.21
+- [#469](https://github.com/awslabs/amazon-s3-find-and-forget/pull/469): Bump
+  decode-uri-component and @testing-library/jest-dom
+- [#468](https://github.com/awslabs/amazon-s3-find-and-forget/pull/468): Bump
+  nanoid from 3.3.12 to 3.3.18
+- [#465](https://github.com/awslabs/amazon-s3-find-and-forget/pull/465): Bump
+  cryptography from 48.0.1 to 50.0.0 in /backend/ecs_tasks/delete_files
+- [#464](https://github.com/awslabs/amazon-s3-find-and-forget/pull/464): Bump ws
+  from 6.2.3 to 6.2.6
+- [#463](https://github.com/awslabs/amazon-s3-find-and-forget/pull/463): Bump
+  launch-editor from 2.12.0 to 2.14.1
+- [#462](https://github.com/awslabs/amazon-s3-find-and-forget/pull/462): Bump
+  form-data from 3.0.4 to 3.0.5
+- [#461](https://github.com/awslabs/amazon-s3-find-and-forget/pull/461): Bump
+  body-parser from 1.20.5 to 1.20.6
+- [#458](https://github.com/awslabs/amazon-s3-find-and-forget/pull/458): Bump
+  websocket-driver from 0.7.4 to 0.7.5
 - [#453](https://github.com/awslabs/amazon-s3-find-and-forget/pull/453): Fix the
   JSON Forget-phase handler so that Composite match components (and Simple match
   IDs) with a falsy value such as `0` or `""` are no longer skipped by the
