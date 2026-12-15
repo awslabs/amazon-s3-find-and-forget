@@ -9,10 +9,21 @@ from multiprocessing import cpu_count, get_context
 from operator import itemgetter
 
 import boto3
+from http.client import HTTPException
 import pyarrow as pa
 from boto_utils import get_session, json_lines_iterator, parse_s3_url
-from botocore.exceptions import ClientError
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from pyarrow.lib import ArrowException
+from tenacity import (
+    retry,
+    retry_if_exception,
+    wait_random_exponential,
+    stop_after_attempt,
+    stop_after_delay,
+    before_sleep_log,
+)
+from urllib3.exceptions import HTTPError as URLLib3HTTPError
 
 from cse import decrypt, encrypt, is_kms_cse_encrypted
 from events import (
@@ -38,12 +49,77 @@ from s3 import (
 FIVE_MB = 5 * 2**20
 ROLE_SESSION_NAME = "s3f2"
 
+# Per-request retries for the read-side SDK clients: the pyarrow S3 filesystem
+# (object download) and the KMS client used for CSE decrypt. "standard" mode
+# retries throttling (SlowDown / 503), 5xx and transient connection errors with
+# exponential backoff. ("adaptive" would add nothing: each message runs in a
+# fresh process with a fresh client, so its rate limiter has no history.)
+# The boto3 S3 client and the manifest fetch (module-level client in boto_utils)
+# keep botocore's defaults; within the read block they are covered by the outer
+# retry below.
+SDK_MAX_ATTEMPTS = int(os.getenv("S3_SDK_MAX_ATTEMPTS", 10))
+BOTO_RETRY_CONFIG = Config(
+    retries={"max_attempts": SDK_MAX_ATTEMPTS, "mode": "standard"}
+)
+
+# Outer application-level retry around the whole read block. The SDK does the
+# fine-grained per-request retries (SDK_MAX_ATTEMPTS); this re-runs the block
+# for failures the SDK can't recover from, e.g. a mid-stream IncompleteRead,
+# which botocore does not retry once the body is being consumed.
+# The two multiply: a persistently throttled request is attempted up to
+# READ_MAX_ATTEMPTS * SDK_MAX_ATTEMPTS times (3 * 10 = 30, roughly 3-4 minutes
+# with SDK backoff) before the object fails.
+READ_MAX_ATTEMPTS = int(os.getenv("S3_READ_MAX_ATTEMPTS", 3))
+# Wall-clock bound for the outer retry, measured from the START of the first
+# attempt (including download/redaction time). It does not interrupt a running
+# attempt; it only stops a NEW attempt from starting once exceeded. Set well
+# below the DelObjQ VisibilityTimeout (10800s) so that even a late final
+# attempt finishes before the message could be re-delivered to another worker.
+READ_MAX_RETRY_SECONDS = int(os.getenv("S3_READ_MAX_RETRY_SECONDS", 3600))
+
+# The read block (manifest fetch, HeadObject/GetObject, decrypt, redaction) is
+# side-effect free: it finishes before any new object version is written, so
+# re-running it can never corrupt data or object/version integrity.
+#
+# Only transport-level failures are retried (allowlist). Logic errors,
+# structurally corrupt parquet (ArrowInvalid: truncated file, damaged footer),
+# CSE decrypt failures and non-5xx/429 ClientErrors fail on the first attempt.
+# Note: Arrow reports codec failures (corrupt snappy/gzip pages, truncated or
+# non-gzip .gz JSON) as OSError, which can't be told apart from a network error
+# by type, so those are retried too -- bounded by READ_MAX_ATTEMPTS.
+RETRYABLE_READ_EXCEPTIONS = (
+    OSError,  # pyarrow S3: 503 / SlowDown / checksum mismatch / conn reset
+    BotoCoreError,  # botocore transport, incl. ResponseStreamingError
+    HTTPException,  # http.client.IncompleteRead on a streamed body
+    URLLib3HTTPError,  # urllib3 ProtocolError if it escapes unwrapped
+)
+# OSError subclasses that are permanent for a read. FileNotFoundError keeps the
+# existing ignore-not-found handling in execute() working.
+NON_RETRYABLE_READ_EXCEPTIONS = (FileNotFoundError, PermissionError)
+
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("LOG_LEVEL", logging.INFO))
 formatter = logging.Formatter("[%(levelname)s] PID:%(process)d> %(message)s")
 handler = logging.StreamHandler(stream=sys.stdout)
 handler.setFormatter(formatter)
 logger.addHandler(handler)
+
+
+def is_retryable_read_error(exception):
+    """
+    Allowlist for the side-effect-free read block: retry only transport-level
+    failures (see RETRYABLE_READ_EXCEPTIONS) and throttling/server-error
+    ClientErrors.
+    """
+    if isinstance(exception, NON_RETRYABLE_READ_EXCEPTIONS):
+        return False
+    if isinstance(exception, ClientError):
+        # botocore has already retried these. One more outer pass only for
+        # throttling / server errors: the manifest fetch uses the module-level
+        # client with the default SDK retry config, and every task reads it.
+        status = exception.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+        return status >= 500 or status == 429
+    return isinstance(exception, RETRYABLE_READ_EXCEPTIONS)
 
 
 def handle_error(
@@ -129,6 +205,73 @@ def build_matches(cols, manifest_object):
     )
 
 
+@retry(
+    retry=retry_if_exception(is_retryable_read_error),
+    # Jittered exponential backoff. Jitter is important because S3 throttles a
+    # whole prefix at once, so many workers fail simultaneously; without jitter
+    # they would all retry in lockstep and re-create the thundering herd.
+    wait=wait_random_exponential(multiplier=1, max=30),
+    # Bounded by BOTH an attempt count and a total wall-clock (see
+    # READ_MAX_RETRY_SECONDS), whichever comes first. The cap is generous so
+    # slow (large) objects still get retried.
+    stop=(
+        stop_after_attempt(READ_MAX_ATTEMPTS) | stop_after_delay(READ_MAX_RETRY_SECONDS)
+    ),
+    before_sleep=before_sleep_log(logger, logging.WARNING),
+    reraise=True,
+)
+def read_and_delete_matches(
+    s3,
+    client,
+    kms_client,
+    input_bucket,
+    input_key,
+    object_path,
+    cols,
+    manifest_object,
+    file_format,
+):
+    """
+    Fetch the manifest, download the source object, and produce the redacted
+    output in-memory.
+
+    This performs only READ operations against S3 -- the manifest fetch
+    (boto3 streamed read) AND the source-object read (HeadObject / GetObject via
+    pyarrow) -- and finishes BEFORE any new version is written. Both reads are
+    inside this retry: the manifest is a large boto3 streamed .read() whose
+    mid-stream failures (IncompleteRead / connection broken) botocore does NOT
+    retry on its own, so it must be covered here. The retry is scoped tightly to
+    this block so it never re-runs the destructive write/version-delete steps.
+    """
+    # Build match ids from the manifest (large boto3 streamed read -> retryable).
+    match_ids = build_matches(cols, manifest_object)
+    logger.info("Downloading and opening %s object in-memory", object_path)
+    with s3.open_input_stream(
+        "{}/{}".format(input_bucket, input_key),
+        buffer_size=FIVE_MB,
+    ) as f:
+        source_metadata = f.metadata()
+        source_version = source_metadata["VersionId"].decode("utf-8")
+        source_size = source_metadata["Content-Length"].decode("utf-8")
+        logger.info(
+            "Download Complete. Using object version %s as source (object size: %s)",
+            source_version,
+            source_size,
+        )
+        # Write new file in-memory
+        compressed = object_path.endswith(".gz")
+        object_info, _ = get_object_info(
+            client, input_bucket, input_key, source_version
+        )
+        metadata = object_info["Metadata"]
+        is_encrypted = is_kms_cse_encrypted(metadata)
+        input_file = decrypt(f, metadata, kms_client) if is_encrypted else f
+        out_sink, stats = delete_matches_from_file(
+            input_file, match_ids, file_format, compressed
+        )
+    return out_sink, stats, source_version, metadata, is_encrypted
+
+
 def execute(queue_url, message_body, receipt_handle):
     logger.info("Message received")
     queue = get_queue(queue_url)
@@ -139,46 +282,45 @@ def execute(queue_url, message_body, receipt_handle):
         body = json.loads(message_body)
         session = get_session(body.get("RoleArn"), ROLE_SESSION_NAME)
         ignore_not_found_exceptions = body.get("IgnoreObjectNotFoundExceptions", False)
+        # Write path (upload, ACL restore, integrity check, old-version delete,
+        # re-encrypt) keeps the default SDK retry behaviour.
         client = session.client("s3")
         kms_client = session.client("kms")
+        # The read block shares `client` for S3 so the lru_cached HeadObject /
+        # GetBucketRequestPayment results are reused by save(); its S3 calls are
+        # covered by the outer retry. Only CSE decrypt gets the extended config.
+        read_kms_client = session.client("kms", config=BOTO_RETRY_CONFIG)
         cols, object_path, job_id, file_format, manifest_object = itemgetter(
             "Columns", "Object", "JobId", "Format", "Manifest"
         )(body)
         input_bucket, input_key = parse_s3_url(object_path)
         validate_bucket_versioning(client, input_bucket)
-        match_ids = build_matches(cols, manifest_object)
         s3 = pa.fs.S3FileSystem(
             region=os.getenv("AWS_DEFAULT_REGION"),
             session_name=ROLE_SESSION_NAME,
             external_id=ROLE_SESSION_NAME,
             role_arn=body.get("RoleArn"),
             load_frequency=60 * 60,
+            retry_strategy=pa.fs.AwsStandardS3RetryStrategy(
+                max_attempts=SDK_MAX_ATTEMPTS
+            ),
         )
-        # Download the object in-memory and convert to PyArrow NativeFile
-        logger.info("Downloading and opening %s object in-memory", object_path)
-        with s3.open_input_stream(
-            "{}/{}".format(input_bucket, input_key),
-            buffer_size=FIVE_MB,
-        ) as f:
-            source_metadata = f.metadata()
-            source_version = source_metadata["VersionId"].decode("utf-8")
-            source_size = source_metadata["Content-Length"].decode("utf-8")
-            logger.info(
-                "Download Complete. Using object version %s as source (object size: %s)",
-                source_version,
-                source_size,
+        # Fetch the manifest, download the object, and redact in-memory. All
+        # reads are retried (with jittered backoff) before any write occurs; see
+        # read_and_delete_matches.
+        out_sink, stats, source_version, metadata, is_encrypted = (
+            read_and_delete_matches(
+                s3,
+                client,
+                read_kms_client,
+                input_bucket,
+                input_key,
+                object_path,
+                cols,
+                manifest_object,
+                file_format,
             )
-            # Write new file in-memory
-            compressed = object_path.endswith(".gz")
-            object_info, _ = get_object_info(
-                client, input_bucket, input_key, source_version
-            )
-            metadata = object_info["Metadata"]
-            is_encrypted = is_kms_cse_encrypted(metadata)
-            input_file = decrypt(f, metadata, kms_client) if is_encrypted else f
-            out_sink, stats = delete_matches_from_file(
-                input_file, match_ids, file_format, compressed
-            )
+        )
         if stats["DeletedRows"] == 0:
             raise ValueError(
                 "The object {} was processed successfully but no rows required deletion".format(
