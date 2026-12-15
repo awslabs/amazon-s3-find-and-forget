@@ -2,11 +2,43 @@
 
 ## v0.77 (2026-12-15)
 
+- [#506](https://github.com/awslabs/amazon-s3-find-and-forget/pull/506): Bump
+  filelock from 3.25.0 to 4.6.1
 - [#505](https://github.com/awslabs/amazon-s3-find-and-forget/pull/505): Retry
   transient S3 read errors (503 SlowDown, dropped connections, incomplete reads)
   in the Forget-phase delete task before any write happens, and raise the
   pyarrow S3 retry attempts from 3 to 10, so that a single transient error no
   longer results in a `FORGET_PARTIALLY_FAILED` job
+- [#502](https://github.com/awslabs/amazon-s3-find-and-forget/pull/502): Bump ws
+  from 6.2.6 to 6.2.7
+- [#501](https://github.com/awslabs/amazon-s3-find-and-forget/pull/501): Bump
+  node-forge from 1.4.0 to 1.4.4
+- [#500](https://github.com/awslabs/amazon-s3-find-and-forget/pull/500): Bump
+  terser from 5.32.0 to 5.51.4
+- [#498](https://github.com/awslabs/amazon-s3-find-and-forget/pull/498): Bump
+  http-proxy-middleware from 2.0.10 to 2.0.12
+- [#497](https://github.com/awslabs/amazon-s3-find-and-forget/pull/497): Bump
+  cross-spawn from 6.0.6 to 6.0.10
+- [#496](https://github.com/awslabs/amazon-s3-find-and-forget/pull/496): Bump
+  virtualenv from 21.1.0 to 21.14.13
+- [#495](https://github.com/awslabs/amazon-s3-find-and-forget/pull/495): Bump
+  launch-editor from 2.14.1 to 2.14.2
+- [#494](https://github.com/awslabs/amazon-s3-find-and-forget/pull/494): Bump
+  fast-uri from 3.1.8 to 3.1.9
+- [#493](https://github.com/awslabs/amazon-s3-find-and-forget/pull/493): Bump
+  follow-redirects from 1.16.0 to 1.16.3
+- [#492](https://github.com/awslabs/amazon-s3-find-and-forget/pull/492): Bump
+  body-parser from 1.20.8 to 1.20.9
+- [#491](https://github.com/awslabs/amazon-s3-find-and-forget/pull/491): Bump
+  black from 26.3.1 to 26.10.1
+- [#489](https://github.com/awslabs/amazon-s3-find-and-forget/pull/489): Bump
+  joi from 17.13.8 to 17.13.9
+- [#487](https://github.com/awslabs/amazon-s3-find-and-forget/pull/487): Bump qs
+  from 6.16.0 to 6.16.2
+- [#486](https://github.com/awslabs/amazon-s3-find-and-forget/pull/486): Bump
+  postcss-selector-parser from 6.1.4 to 6.1.5
+- [#485](https://github.com/awslabs/amazon-s3-find-and-forget/pull/485): Bump
+  certifi from 2026.2.25 to 2026.10.19
 - [#481](https://github.com/awslabs/amazon-s3-find-and-forget/pull/481): Bump
   proxy-addr from 2.0.7 to 2.0.8
 - [#480](https://github.com/awslabs/amazon-s3-find-and-forget/pull/480): Bump
