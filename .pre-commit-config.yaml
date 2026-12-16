@@ -14,6 +14,7 @@ repos:
         entry: make format-js
         language: system
         files: ^frontend/
+        require_serial: true
 -   repo: local
     hooks:
     -   id: format-python

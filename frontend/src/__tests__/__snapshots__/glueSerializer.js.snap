@@ -1,14 +1,14 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`it should serialize dbs and tables 1`] = `
-Object {
-  "databases": Array [
-    Object {
+{
+  "databases": [
+    {
       "name": "db2",
-      "tables": Array [
-        Object {
-          "columns": Array [
-            Object {
+      "tables": [
+        {
+          "columns": [
+            {
               "canBeIdentifier": true,
               "name": "customer_id",
               "type": "string",
@@ -16,13 +16,13 @@ Object {
           ],
           "format": "parquet",
           "name": "table1",
-          "partitionKeys": Array [
+          "partitionKeys": [
             "product_category",
           ],
         },
-        Object {
-          "columns": Array [
-            Object {
+        {
+          "columns": [
+            {
               "canBeIdentifier": true,
               "name": "author",
               "type": "string",
@@ -30,16 +30,16 @@ Object {
           ],
           "format": "parquet",
           "name": "table2",
-          "partitionKeys": Array [],
+          "partitionKeys": [],
         },
       ],
     },
-    Object {
+    {
       "name": "db3",
-      "tables": Array [
-        Object {
-          "columns": Array [
-            Object {
+      "tables": [
+        {
+          "columns": [
+            {
               "canBeIdentifier": true,
               "name": "customer_id",
               "type": "string",
@@ -47,36 +47,36 @@ Object {
           ],
           "format": "parquet",
           "name": "table5",
-          "partitionKeys": Array [
+          "partitionKeys": [
             "product_category",
           ],
         },
-        Object {
-          "columns": Array [
-            Object {
+        {
+          "columns": [
+            {
               "canBeIdentifier": true,
               "name": "id",
               "type": "string",
             },
-            Object {
+            {
               "canBeIdentifier": true,
               "name": "type",
               "type": "string",
             },
-            Object {
+            {
               "canBeIdentifier": false,
-              "children": Array [
-                Object {
+              "children": [
+                {
                   "canBeIdentifier": true,
                   "name": "id",
                   "type": "int",
                 },
-                Object {
+                {
                   "canBeIdentifier": true,
                   "name": "name",
                   "type": "string",
                 },
-                Object {
+                {
                   "canBeIdentifier": true,
                   "name": "url",
                   "type": "string",
@@ -85,12 +85,12 @@ Object {
               "name": "repo",
               "type": "struct",
             },
-            Object {
+            {
               "canBeIdentifier": false,
               "name": "public",
               "type": "boolean",
             },
-            Object {
+            {
               "canBeIdentifier": true,
               "name": "created_at",
               "type": "string",
@@ -98,7 +98,7 @@ Object {
           ],
           "format": "json",
           "name": "table3",
-          "partitionKeys": Array [
+          "partitionKeys": [
             "partition_0",
             "partition_1",
             "partition_2",
@@ -106,35 +106,35 @@ Object {
         },
       ],
     },
-    Object {
+    {
       "name": "db4",
-      "tables": Array [
-        Object {
-          "columns": Array [
-            Object {
+      "tables": [
+        {
+          "columns": [
+            {
               "canBeIdentifier": true,
               "name": "id",
               "type": "string",
             },
-            Object {
+            {
               "canBeIdentifier": true,
               "name": "type",
               "type": "string",
             },
-            Object {
+            {
               "canBeIdentifier": false,
-              "children": Array [
-                Object {
+              "children": [
+                {
                   "canBeIdentifier": true,
                   "name": "id",
                   "type": "int",
                 },
-                Object {
+                {
                   "canBeIdentifier": true,
                   "name": "name",
                   "type": "string",
                 },
-                Object {
+                {
                   "canBeIdentifier": true,
                   "name": "url",
                   "type": "string",
@@ -143,20 +143,20 @@ Object {
               "name": "repo",
               "type": "struct",
             },
-            Object {
+            {
               "canBeIdentifier": false,
               "name": "simplearr",
               "type": "array<int>",
             },
-            Object {
+            {
               "canBeIdentifier": false,
-              "children": Array [
-                Object {
+              "children": [
+                {
                   "canBeIdentifier": false,
                   "name": "field",
                   "type": "int",
                 },
-                Object {
+                {
                   "canBeIdentifier": false,
                   "name": "n",
                   "type": "string",
@@ -165,31 +165,31 @@ Object {
               "name": "arr",
               "type": "array<struct>",
             },
-            Object {
+            {
               "canBeIdentifier": false,
-              "children": Array [
-                Object {
+              "children": [
+                {
                   "canBeIdentifier": true,
                   "name": "a",
                   "type": "int",
                 },
-                Object {
+                {
                   "canBeIdentifier": true,
                   "name": "b",
                   "type": "string",
                 },
-                Object {
+                {
                   "canBeIdentifier": false,
-                  "children": Array [
-                    Object {
+                  "children": [
+                    {
                       "canBeIdentifier": true,
                       "name": "d",
                       "type": "int",
                     },
-                    Object {
+                    {
                       "canBeIdentifier": false,
-                      "children": Array [
-                        Object {
+                      "children": [
+                        {
                           "canBeIdentifier": true,
                           "name": "f",
                           "type": "int",
@@ -202,10 +202,10 @@ Object {
                   "name": "c",
                   "type": "struct",
                 },
-                Object {
+                {
                   "canBeIdentifier": false,
-                  "children": Array [
-                    Object {
+                  "children": [
+                    {
                       "canBeIdentifier": true,
                       "name": "h",
                       "type": "string",
@@ -218,31 +218,31 @@ Object {
               "name": "nestedstruct",
               "type": "struct",
             },
-            Object {
+            {
               "canBeIdentifier": false,
-              "children": Array [
-                Object {
+              "children": [
+                {
                   "canBeIdentifier": true,
                   "name": "a",
                   "type": "int",
                 },
-                Object {
+                {
                   "canBeIdentifier": true,
                   "name": "b",
                   "type": "string",
                 },
-                Object {
+                {
                   "canBeIdentifier": false,
-                  "children": Array [
-                    Object {
+                  "children": [
+                    {
                       "canBeIdentifier": true,
                       "name": "d",
                       "type": "int",
                     },
-                    Object {
+                    {
                       "canBeIdentifier": false,
-                      "children": Array [
-                        Object {
+                      "children": [
+                        {
                           "canBeIdentifier": true,
                           "name": "f",
                           "type": "int",
@@ -255,10 +255,10 @@ Object {
                   "name": "c",
                   "type": "struct",
                 },
-                Object {
+                {
                   "canBeIdentifier": false,
-                  "children": Array [
-                    Object {
+                  "children": [
+                    {
                       "canBeIdentifier": true,
                       "name": "h",
                       "type": "string",
@@ -267,18 +267,18 @@ Object {
                   "name": "g",
                   "type": "struct",
                 },
-                Object {
+                {
                   "canBeIdentifier": false,
-                  "children": Array [
-                    Object {
+                  "children": [
+                    {
                       "canBeIdentifier": false,
                       "name": "l",
                       "type": "int",
                     },
-                    Object {
+                    {
                       "canBeIdentifier": false,
-                      "children": Array [
-                        Object {
+                      "children": [
+                        {
                           "canBeIdentifier": false,
                           "name": "n",
                           "type": "string",
@@ -298,7 +298,7 @@ Object {
           ],
           "format": "parquet",
           "name": "complex",
-          "partitionKeys": Array [],
+          "partitionKeys": [],
         },
       ],
     },

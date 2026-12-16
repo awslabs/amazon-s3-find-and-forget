@@ -2,7 +2,7 @@ import { retryWrapper } from "../utils/retryWrapper";
 
 test("retryWrapper: retries no times if no failure", async () => {
   let attempts = 0;
-  const consoleLogSpy = jest.spyOn(console, "log").mockImplementation();
+  const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
   const success = () =>
     new Promise(resolve => {
@@ -23,7 +23,7 @@ test("retryWrapper: retries no times if no failure", async () => {
 test("retryWrapper: retries one time if one failure", async () => {
   let attempts = 0;
   const timerOverride = 1; // override timer to 1ms to speed up tests
-  const consoleLogSpy = jest.spyOn(console, "log").mockImplementation();
+  const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
   const f = () =>
     new Promise((resolve, reject) => {
@@ -45,7 +45,7 @@ test("retryWrapper: retries one time if one failure", async () => {
 test("retryWrapper: retries 3 times with exponential back-off", () => {
   let attempts = 0;
   const timerOverride = 1; // override timer to 1ms to speed up tests
-  const consoleLogSpy = jest.spyOn(console, "log").mockImplementation();
+  const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
   const failure = () =>
     new Promise((resolve, reject) => {

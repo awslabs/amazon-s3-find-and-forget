@@ -1,65 +1,78 @@
-import Amplify, { API, Auth } from "aws-amplify";
+import { getCredentials, getIdToken } from "./auth";
 import { retryWrapper } from "./retryWrapper";
-import { isUndefined } from "./";
+import { signRequest } from "./sigv4";
 
 const settings = window.s3f2Settings || {};
 const region = settings.region || "eu-west-1";
 
-const getRegionalConfig = serviceName => ({
-  name: serviceName,
-  endpoint: `https://${serviceName}.${region}.amazonaws.com`,
-  region,
-  service: serviceName
-});
-
-Amplify.configure({
-  Auth: {
-    identityPoolId: settings.cognitoIdentityPool,
-    region,
-    mandatorySignIn: true,
-    userPoolId: settings.cognitoUserPoolId,
-    userPoolWebClientId: settings.cognitoUserPoolClientId
-  },
-  API: {
-    endpoints: [
-      {
-        name: "apiGateway",
-        endpoint: `${settings.apiUrl}v1/`,
-        region,
-        custom_header: async () => {
-          const session = await Auth.currentSession();
-          const token = session.getIdToken().getJwtToken();
-          return { Authorization: `Bearer ${token}` };
-        }
-      },
-      getRegionalConfig("glue"),
-      getRegionalConfig("sts")
-    ]
+class HttpError extends Error {
+  constructor(status, data) {
+    super(`Request failed with status code ${status}`);
+    this.name = "HttpError";
+    this.response = { status, data };
   }
-});
+}
 
-const apiWrapper = (api, endpoint, options) => {
-  const { data, headers, method, response } = options;
-  const reqOptions = {
-    headers: headers || { "Content-Type": "application/json" },
-    response: response || false
-  };
-  if (!isUndefined(data)) reqOptions.body = data;
-  return retryWrapper(() => API[method || "get"](api, endpoint, reqOptions));
+const parseBody = text => {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return text;
+  }
 };
 
-export const apiGateway = (endpoint, options = {}) =>
-  apiWrapper("apiGateway", endpoint, options);
+const send = async (url, options) => {
+  const res = await fetch(url, options);
+  const data = parseBody(await res.text());
+  if (!res.ok) throw new HttpError(res.status, data);
+  return { status: res.status, data };
+};
+
+export const apiGateway = async (endpoint, options = {}) => {
+  const { data, method = "GET", response = false } = options;
+  const token = await getIdToken();
+  const result = await retryWrapper(() =>
+    send(`${settings.apiUrl}v1/${endpoint}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: data === undefined ? undefined : JSON.stringify(data)
+    })
+  );
+  return response ? result : result.data;
+};
+
+const awsGateway = async (service, endpoint, headers, data) => {
+  const credentials = await getCredentials();
+  const url = `https://${service}.${region}.amazonaws.com${endpoint}`;
+  const request = { method: "POST", url, headers, body: JSON.stringify(data) };
+  const result = await retryWrapper(async () =>
+    send(url, {
+      method: request.method,
+      headers: await signRequest(request, credentials, { service, region }),
+      body: request.body
+    })
+  );
+  return result.data;
+};
 
 export const glueGateway = (endpointName, data) =>
-  apiWrapper("glue", "", {
-    data,
-    headers: {
+  awsGateway(
+    "glue",
+    "/",
+    {
       "Content-Type": "application/x-amz-json-1.1",
       "X-Amz-Target": `AWSGlue.${endpointName}`
     },
-    method: "post"
-  });
+    data
+  );
 
 export const stsGateway = endpoint =>
-  apiWrapper("sts", endpoint, { method: "post", data: {} });
+  awsGateway(
+    "sts",
+    endpoint,
+    { Accept: "application/json", "Content-Type": "application/json" },
+    {}
+  );

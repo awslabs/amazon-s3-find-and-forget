@@ -138,18 +138,23 @@ test("formatErrorMessage", () => {
       }
     })
   ).toEqual("Error from API");
+  expect(
+    formatErrorMessage({
+      response: {
+        status: 403,
+        data: { message: "Error from API Gateway" }
+      }
+    })
+  ).toEqual("Error from API Gateway");
 });
 
 describe("urls", () => {
-  const OLD_ENV = process.env;
-
   beforeEach(() => {
-    jest.resetModules();
-    process.env = { ...OLD_ENV, REACT_APP_REPO_URL: "git+https://example.com" };
+    vi.stubEnv("VITE_REPO_URL", "git+https://example.com");
   });
 
   afterEach(() => {
-    process.env = OLD_ENV;
+    vi.unstubAllEnvs();
   });
 
   test("repoUrl", () => {

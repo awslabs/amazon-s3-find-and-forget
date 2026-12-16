@@ -1,5 +1,12 @@
 # Change Log
 
+## v0.78 (unreleased)
+
+- [#441](https://github.com/awslabs/amazon-s3-find-and-forget/issues/441):
+  Rebuild the Web UI with Cloudscape instead of Bootstrap, Vite and Vitest
+  instead of Create React App and Jest, React 19 and AWS Amplify v6. Node.js 24
+  is now required for development and CI
+
 ## v0.77 (2026-12-15)
 
 - [#506](https://github.com/awslabs/amazon-s3-find-and-forget/pull/506): Bump
