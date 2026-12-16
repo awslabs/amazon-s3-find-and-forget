@@ -69,7 +69,7 @@ cryptography==50.0.0
     # via -r backend/ecs_tasks/delete_files/requirements.txt
 distlib==0.4.4
     # via virtualenv
-filelock==3.25.0
+filelock==4.6.1
     # via
     #   python-discovery
     #   virtualenv
