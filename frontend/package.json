@@ -2,42 +2,35 @@
   "name": "amazon-s3-find-and-forget-frontend",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "repository": {
     "type": "git",
     "url": "https://github.com/awslabs/amazon-s3-find-and-forget"
   },
   "dependencies": {
-    "@aws-amplify/ui-components": "^1.9.6",
-    "@aws-amplify/ui-react": "^3.0.2",
-    "@testing-library/jest-dom": "^5.17.0",
-    "@testing-library/react": "^12.1.2",
-    "@testing-library/user-event": "^13.5.0",
-    "aws-amplify": "^4.3.26",
-    "bootstrap": "^4.6.2",
-    "react": "^17.0.2",
-    "react-bootstrap": "^1.6.4",
-    "react-dom": "^17.0.2",
-    "react-json-view": "^1.21.3",
-    "react-scripts": "^5.0.1"
+    "@cloudscape-design/collection-hooks": "^1.0.113",
+    "@cloudscape-design/components": "^3.0.1440",
+    "@cloudscape-design/global-styles": "^1.0.73",
+    "aws-amplify": "^6.22.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^29.1.1",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "scripts": {
-    "build": "REACT_APP_REPO_URL=https://github.com/awslabs/amazon-s3-find-and-forget SKIP_PREFLIGHT_CHECK=true react-scripts build",
-    "dev": "SKIP_PREFLIGHT_CHECK=true react-scripts test",
-    "eject": "react-scripts eject",
+    "build": "VITE_REPO_URL=https://github.com/awslabs/amazon-s3-find-and-forget vite build",
+    "dev": "vitest",
     "package": "cd build && zip -r ../../frontend.zip . -x *settings.js",
-    "start": "HTTPS=true SKIP_PREFLIGHT_CHECK=true REACT_APP_REPO_URL=https://github.com/awslabs/amazon-s3-find-and-forget react-scripts start",
-    "test": "CI=true SKIP_PREFLIGHT_CHECK=true react-scripts test"
-  },
-  "browserslist": {
-    "production": [
-      ">0.2%",
-      "not dead",
-      "not op_mini all"
-    ],
-    "development": [
-      "last 1 chrome version",
-      "last 1 firefox version",
-      "last 1 safari version"
-    ]
+    "start": "VITE_REPO_URL=https://github.com/awslabs/amazon-s3-find-and-forget vite",
+    "test": "vitest run"
   }
 }

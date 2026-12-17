@@ -57,7 +57,7 @@ format-docs:
 
 .PHONY: format-js
 format-js:
-	npx prettier ./frontend/src/**/*.js --write
+	npx prettier "./frontend/src/**/*.{js,jsx}" --write
 	git add frontend/src/
 
 .PHONY: format-python

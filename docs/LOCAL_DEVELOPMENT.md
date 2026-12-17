@@ -9,7 +9,7 @@ The following dependencies must be installed:
 
 - AWS CLI (v1)
 - Python >=3.12 and pip
-- node.js >= v20 and npm >= 10
+- node.js >= v24 and npm >= 11
 - virtualenv
 - Ruby >= 3.3
 - libsnappy-dev/snappy-devel (debian/centos)
@@ -73,7 +73,8 @@ To run the frontend locally, run the following commands:
 
 - `make setup-frontend-local-dev`: Downloads a copy of the configuration file
   required for the frontend app to run locally
-- `make start-frontend-local`: Runs the frontend app locally on `localhost:3000`
+- `make start-frontend-local`: Runs the frontend app locally on
+  `https://localhost:3000`, using a self-signed certificate
 
 > In order to allow your locally running frontend to connect to the deployed
 > API, you will need to set the `AccessControlAllowOriginOverride` parameter

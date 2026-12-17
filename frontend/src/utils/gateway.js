@@ -20,12 +20,12 @@ const getPaginatedList = async (endpoint, key, pageSize) => {
 
 const gateway = {
   deleteDataMapper(id) {
-    return apiGateway(`data_mappers/${id}`, { method: "del" });
+    return apiGateway(`data_mappers/${id}`, { method: "DELETE" });
   },
 
   deleteQueueMatches(matches) {
     return apiGateway(`queue/matches`, {
-      method: "del",
+      method: "DELETE",
       data: {
         Matches: matches
       }
@@ -34,7 +34,7 @@ const gateway = {
 
   enqueueSimple(id, dataMappers) {
     return apiGateway(`queue/matches`, {
-      method: "patch",
+      method: "PATCH",
       data: {
         Matches: [{ Type: "Simple", MatchId: id, DataMappers: dataMappers }]
       }
@@ -43,7 +43,7 @@ const gateway = {
 
   enqueueComposite(id, dataMapper) {
     return apiGateway(`queue/matches`, {
-      method: "patch",
+      method: "PATCH",
       data: {
         Matches: [
           {
@@ -166,7 +166,7 @@ const gateway = {
   },
 
   processQueue() {
-    return apiGateway("queue", { method: "del" });
+    return apiGateway("queue", { method: "DELETE" });
   },
 
   putDataMapper(
@@ -181,7 +181,7 @@ const gateway = {
     format
   ) {
     return apiGateway(`data_mappers/${id}`, {
-      method: "put",
+      method: "PUT",
       data: {
         DataMapperId: id,
         Columns: columns,

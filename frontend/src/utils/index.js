@@ -1,10 +1,7 @@
 export const formatErrorMessage = e => {
   if (e && e.response) {
-    if (e.response.data && e.response.data.Message) {
-      return e.response.data.Message;
-    } else {
-      return `Unknown error (${e.response.status} status code)`;
-    }
+    const message = e.response.data?.Message || e.response.data?.message;
+    return message || `Unknown error (${e.response.status} status code)`;
   }
 
   return e ? e.toString() : "Unknown error";
@@ -62,14 +59,20 @@ export const isUndefined = x => typeof x === "undefined";
 export const withDefault = (x, formatter = () => x) =>
   isEmpty(x) ? "-" : formatter(x);
 
-export const successJobClass = status => {
+export const isJobActive = status =>
+  ["RUNNING", "QUEUED", "FORGET_COMPLETED_CLEANUP_IN_PROGRESS"].includes(
+    status
+  );
+
+export const jobStatusType = status => {
   switch (status) {
     case "COMPLETED":
       return "success";
-    case "RUNNING":
     case "QUEUED":
+      return "pending";
+    case "RUNNING":
     case "FORGET_COMPLETED_CLEANUP_IN_PROGRESS":
-      return "info";
+      return "in-progress";
     default:
       return "error";
   }
@@ -78,11 +81,11 @@ export const successJobClass = status => {
 export const last = x => (x.length > 0 ? x[x.length - 1] : null);
 
 const trimTrailingSlash = x => x.replace(/\/+$/, "");
-const trimLeadingSlash = x => x.replace(/\/+$/, "");
+const trimLeadingSlash = x => x.replace(/^\/+/, "");
 
 export const repoUrl = x => {
   const baseUrl = trimTrailingSlash(
-    process.env.REACT_APP_REPO_URL.replace("git+", "").replace(".git", "")
+    import.meta.env.VITE_REPO_URL.replace("git+", "").replace(".git", "")
   );
   const path = trimLeadingSlash(x);
   return trimTrailingSlash(`${baseUrl}/${path}`);
@@ -93,11 +96,9 @@ export const docsUrl = x => repoUrl(`blob/master/docs/${trimLeadingSlash(x)}`);
 export const findMin = (arr, key) =>
   arr.reduce((prev, curr) => (prev[key] < curr[key] ? prev : curr));
 
-export const multiValueArrayReducer = (state, action) => {
-  if (action.type === "add" && !state.includes(action.value))
-    return [...state, action.value];
-  if (action.type === "remove" && state.includes(action.value))
-    return state.filter(x => x !== action.value);
-  if (action.type === "reset") return action.value || [];
-  return state;
-};
+export const toggleValue = (values, value, selected) =>
+  selected
+    ? values.includes(value)
+      ? values
+      : [...values, value]
+    : values.filter(x => x !== value);
