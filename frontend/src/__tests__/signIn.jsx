@@ -126,6 +126,29 @@ describe("SignIn", () => {
     expect(onSignedIn).toHaveBeenCalledTimes(1);
   });
 
+  it("sets up an authenticator app when MFA is required", async () => {
+    signIn.mockResolvedValue({
+      nextStep: {
+        signInStep: "CONTINUE_SIGN_IN_WITH_TOTP_SETUP",
+        totpSetupDetails: { sharedSecret: "SETUPKEY234567" }
+      }
+    });
+    confirmSignIn.mockResolvedValue(done);
+    const { onSignedIn, user } = setup();
+
+    await fillCredentials(user);
+    expect(await screen.findByText("SETUPKEY234567")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Set up your authenticator app" })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Verification code"), "123456");
+    await user.click(button("Confirm"));
+
+    expect(confirmSignIn).toHaveBeenCalledWith({ challengeResponse: "123456" });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses the sign in steps that are not supported", async () => {
     signIn.mockResolvedValue({
       nextStep: { signInStep: "CONTINUE_SIGN_IN_WITH_MFA_SELECTION" }

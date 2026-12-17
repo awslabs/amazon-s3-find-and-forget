@@ -8,6 +8,7 @@ import {
 import Alert from "@cloudscape-design/components/alert";
 import Button from "@cloudscape-design/components/button";
 import Container from "@cloudscape-design/components/container";
+import CopyToClipboard from "@cloudscape-design/components/copy-to-clipboard";
 import Form from "@cloudscape-design/components/form";
 import FormField from "@cloudscape-design/components/form-field";
 import Header from "@cloudscape-design/components/header";
@@ -27,6 +28,7 @@ const titles = {
   signIn: "Sign in",
   newPassword: "Change your password",
   code: "Enter your verification code",
+  totpSetup: "Set up your authenticator app",
   forgot: "Reset your password",
   resetCode: "Reset your password"
 };
@@ -35,6 +37,7 @@ const submitLabels = {
   signIn: "Sign in",
   newPassword: "Change password",
   code: "Confirm",
+  totpSetup: "Confirm",
   forgot: "Send verification code",
   resetCode: "Reset password"
 };
@@ -48,6 +51,7 @@ const SignIn = ({ onSignedIn }) => {
   const [newPasswordConfirmation, setNewPasswordConfirmation] = useState("");
   const [password, setPassword] = useState("");
   const [step, setStep] = useState("signIn");
+  const [totpSecret, setTotpSecret] = useState(undefined);
   const [username, setUsername] = useState("");
 
   const goTo = (nextStep, message) => {
@@ -75,7 +79,7 @@ const SignIn = ({ onSignedIn }) => {
     );
   };
 
-  const handleSignInStep = ({ signInStep }) => {
+  const handleSignInStep = ({ signInStep, totpSetupDetails }) => {
     if (signInStep === "DONE") return onSignedIn();
     if (signInStep === "CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED")
       return goTo(
@@ -83,6 +87,13 @@ const SignIn = ({ onSignedIn }) => {
         "You need to choose a new password before signing in."
       );
     if (CODE_STEPS.includes(signInStep)) return goTo("code");
+    if (signInStep === "CONTINUE_SIGN_IN_WITH_TOTP_SETUP") {
+      setTotpSecret(totpSetupDetails.sharedSecret);
+      return goTo(
+        "totpSetup",
+        "You need to set up multi-factor authentication before signing in."
+      );
+    }
     if (signInStep === "RESET_PASSWORD") return startPasswordReset();
     throw new Error(`Unsupported sign in step: ${signInStep}`);
   };
@@ -90,6 +101,11 @@ const SignIn = ({ onSignedIn }) => {
   const checkNewPassword = () => {
     if (newPassword !== newPasswordConfirmation)
       throw new Error("The passwords do not match");
+  };
+
+  const confirmCode = async () => {
+    const { nextStep } = await confirmSignIn({ challengeResponse: code });
+    await handleSignInStep(nextStep);
   };
 
   const actions = {
@@ -109,10 +125,8 @@ const SignIn = ({ onSignedIn }) => {
       });
       await handleSignInStep(nextStep);
     },
-    code: async () => {
-      const { nextStep } = await confirmSignIn({ challengeResponse: code });
-      await handleSignInStep(nextStep);
-    },
+    code: confirmCode,
+    totpSetup: confirmCode,
     forgot: startPasswordReset,
     resetCode: async () => {
       checkNewPassword();
@@ -229,7 +243,21 @@ const SignIn = ({ onSignedIn }) => {
                 </FormField>
               )}
               {step === "newPassword" && newPasswordFields(true)}
-              {["code", "resetCode"].includes(step) && codeField}
+              {step === "totpSetup" && (
+                <FormField
+                  label="Setup key"
+                  description="Add this key to your authenticator app, then enter the code that the app generates."
+                >
+                  <CopyToClipboard
+                    variant="inline"
+                    textToCopy={totpSecret}
+                    copyButtonAriaLabel="Copy the setup key"
+                    copySuccessText="Setup key copied"
+                    copyErrorText="Unable to copy the setup key"
+                  />
+                </FormField>
+              )}
+              {["code", "resetCode", "totpSetup"].includes(step) && codeField}
               {step === "resetCode" && newPasswordFields(false)}
             </SpaceBetween>
           </Form>
