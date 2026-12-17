@@ -149,6 +149,36 @@ describe("SignIn", () => {
     expect(onSignedIn).toHaveBeenCalledTimes(1);
   });
 
+  it("sets up an authenticator app when the user pool also offers email", async () => {
+    signIn.mockResolvedValue({
+      nextStep: {
+        signInStep: "CONTINUE_SIGN_IN_WITH_MFA_SETUP_SELECTION",
+        allowedMFATypes: ["TOTP", "EMAIL"]
+      }
+    });
+    confirmSignIn
+      .mockResolvedValueOnce({
+        nextStep: {
+          signInStep: "CONTINUE_SIGN_IN_WITH_TOTP_SETUP",
+          totpSetupDetails: { sharedSecret: "SETUPKEY234567" }
+        }
+      })
+      .mockResolvedValueOnce(done);
+    const { onSignedIn, user } = setup();
+
+    await fillCredentials(user);
+    expect(await screen.findByText("SETUPKEY234567")).toBeInTheDocument();
+    expect(confirmSignIn).toHaveBeenCalledWith({ challengeResponse: "TOTP" });
+
+    await user.type(screen.getByLabelText("Verification code"), "123456");
+    await user.click(button("Confirm"));
+
+    expect(confirmSignIn).toHaveBeenLastCalledWith({
+      challengeResponse: "123456"
+    });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses the sign in steps that are not supported", async () => {
     signIn.mockResolvedValue({
       nextStep: { signInStep: "CONTINUE_SIGN_IN_WITH_MFA_SELECTION" }

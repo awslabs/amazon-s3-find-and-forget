@@ -79,8 +79,14 @@ const SignIn = ({ onSignedIn }) => {
     );
   };
 
-  const handleSignInStep = ({ signInStep, totpSetupDetails }) => {
+  const handleSignInStep = async ({ signInStep, totpSetupDetails }) => {
     if (signInStep === "DONE") return onSignedIn();
+    // The user pool also offers email: like the previous UI, go straight to the
+    // authenticator app
+    if (signInStep === "CONTINUE_SIGN_IN_WITH_MFA_SETUP_SELECTION") {
+      const { nextStep } = await confirmSignIn({ challengeResponse: "TOTP" });
+      return handleSignInStep(nextStep);
+    }
     if (signInStep === "CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED")
       return goTo(
         "newPassword",
