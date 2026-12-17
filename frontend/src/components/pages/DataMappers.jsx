@@ -66,10 +66,7 @@ const DataMappers = ({ gateway, navigate, notify }) => {
   const [deleting, setDeleting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshCount, setRefreshCount] = useState(0);
-  const [selectedItems, setSelectedItems] = useState([]);
   const [showingBucketPolicy, showBucketPolicy] = useState(false);
-
-  const selected = selectedItems[0];
 
   const notifyError = e =>
     notify({
@@ -79,7 +76,7 @@ const DataMappers = ({ gateway, navigate, notify }) => {
     });
 
   const refreshDataMappers = () => {
-    setSelectedItems([]);
+    actions.setSelectedItems([]);
     setLoading(true);
     setRefreshCount(x => x + 1);
   };
@@ -179,8 +176,12 @@ const DataMappers = ({ gateway, navigate, notify }) => {
         )
       },
       pagination: { pageSize: 10 },
+      // The selection is dropped when a filter or a page change hides the row
+      selection: { trackBy: "DataMapperId" },
       sorting: { defaultState: { sortingColumn: columnDefinitions[0] } }
     });
+
+  const selected = collectionProps.selectedItems[0];
 
   return (
     <>
@@ -191,12 +192,7 @@ const DataMappers = ({ gateway, navigate, notify }) => {
         wrapLines
         items={items}
         columnDefinitions={columnDefinitions}
-        trackBy="DataMapperId"
         selectionType="single"
-        selectedItems={selectedItems}
-        onSelectionChange={({ detail }) =>
-          setSelectedItems(detail.selectedItems)
-        }
         ariaLabels={{
           selectionGroupLabel: "Data Mapper selection",
           itemSelectionLabel: (_, dm) => `Select ${dm.DataMapperId}`

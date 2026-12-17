@@ -245,6 +245,23 @@ describe("DataMappers", () => {
     );
   });
 
+  it("drops the selection when the filter hides the selected data mapper", async () => {
+    const { user } = setup(DataMappers);
+
+    await user.click(
+      await screen.findByRole("radio", { name: "Select Customers" })
+    );
+    expect(button("Delete")).toBeEnabled();
+
+    await user.type(screen.getByPlaceholderText("Find Data Mappers"), "legacy");
+
+    expect(button("Delete")).toBeDisabled();
+    expect(button("Generate Access Policies")).toBeDisabled();
+    expect(
+      screen.getByRole("radio", { name: "Select Legacy" })
+    ).not.toBeChecked();
+  });
+
   it("notifies API errors", async () => {
     const { notify } = setup(DataMappers, {
       getDataMappers: vi.fn().mockRejectedValue(serverError)
@@ -282,6 +299,19 @@ describe("DeletionQueue", () => {
 
     expect(screen.queryByText("12345")).not.toBeInTheDocument();
     expect(screen.getByText("John")).toBeInTheDocument();
+  });
+
+  it("drops the selection when the filter hides the selected match", async () => {
+    const { user } = setup(DeletionQueue);
+    await screen.findByText("12345");
+
+    await user.click(screen.getByRole("radio", { name: "Select 12345" }));
+    expect(button("Remove")).toBeEnabled();
+
+    await user.type(screen.getByPlaceholderText("Find matches"), "doe");
+
+    expect(button("Remove")).toBeDisabled();
+    expect(screen.getByRole("radio")).not.toBeChecked();
   });
 
   it("removes the selected match", async () => {

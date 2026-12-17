@@ -57,9 +57,6 @@ const DeletionQueue = ({ gateway, navigate, notify }) => {
   const [loading, setLoading] = useState(true);
   const [queue, setQueue] = useState([]);
   const [refreshCount, setRefreshCount] = useState(0);
-  const [selectedItems, setSelectedItems] = useState([]);
-
-  const selected = selectedItems[0];
 
   const notifyError = e =>
     notify({
@@ -69,7 +66,7 @@ const DeletionQueue = ({ gateway, navigate, notify }) => {
     });
 
   const refreshQueue = () => {
-    setSelectedItems([]);
+    actions.setSelectedItems([]);
     setLoading(true);
     setRefreshCount(x => x + 1);
   };
@@ -134,8 +131,12 @@ const DeletionQueue = ({ gateway, navigate, notify }) => {
         )
       },
       pagination: { pageSize: 10 },
+      // The selection is dropped when a filter or a page change hides the row
+      selection: { trackBy: "DeletionQueueItemId" },
       sorting: { defaultState: { sortingColumn: columnDefinitions[0] } }
     });
+
+  const selected = collectionProps.selectedItems[0];
 
   return (
     <>
@@ -146,12 +147,7 @@ const DeletionQueue = ({ gateway, navigate, notify }) => {
         wrapLines
         items={items}
         columnDefinitions={columnDefinitions}
-        trackBy="DeletionQueueItemId"
         selectionType="single"
-        selectedItems={selectedItems}
-        onSelectionChange={({ detail }) =>
-          setSelectedItems(detail.selectedItems)
-        }
         ariaLabels={{
           selectionGroupLabel: "Match selection",
           itemSelectionLabel: (_, m) => `Select ${matchIdText(m)}`
