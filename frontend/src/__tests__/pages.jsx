@@ -245,6 +245,26 @@ describe("DataMappers", () => {
     );
   });
 
+  it("filters on the values displayed in the table", async () => {
+    const { user } = setup(DataMappers);
+    await screen.findByText("s3://my-bucket/sales/customers/");
+    const filter = screen.getByPlaceholderText("Find Data Mappers");
+
+    await user.type(filter, "my-bucket/sales/orders");
+    expect(screen.getByText("Orders")).toBeInTheDocument();
+    expect(screen.queryByText("Customers")).not.toBeInTheDocument();
+
+    await user.clear(filter);
+    await user.type(filter, "customer_id");
+    expect(screen.getByText("Customers")).toBeInTheDocument();
+    expect(screen.queryByText("Orders")).not.toBeInTheDocument();
+
+    await user.clear(filter);
+    await user.type(filter, "sales/missing");
+    expect(screen.getByText("Legacy")).toBeInTheDocument();
+    expect(screen.queryByText("Customers")).not.toBeInTheDocument();
+  });
+
   it("drops the selection when the filter hides the selected data mapper", async () => {
     const { user } = setup(DataMappers);
 

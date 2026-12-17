@@ -15,6 +15,26 @@ import EmptyState from "../EmptyState";
 import { formatErrorMessage, isEmpty } from "../../utils";
 import { bucketMapper } from "../../utils/glueSerializer";
 
+const columnsText = dm => dm.Columns.join(", ");
+
+const catalogText = ({ QueryExecutorParameters: qep }) =>
+  `${qep.DataCatalogProvider}: ${qep.Database}/${qep.Table}`;
+
+const partitionKeysText = ({ QueryExecutorParameters: qep }) => {
+  const pk = qep.PartitionKeys;
+  return pk ? (isEmpty(pk) ? "None" : pk.join(", ")) : "ALL";
+};
+
+const displayedText = dm => [
+  dm.DataMapperId,
+  columnsText(dm),
+  dm.Format,
+  dm.QueryExecutor,
+  catalogText(dm),
+  partitionKeysText(dm),
+  dm.Bucket.error || dm.Bucket.location
+];
+
 const columnDefinitions = [
   {
     id: "name",
@@ -23,7 +43,7 @@ const columnDefinitions = [
     sortingField: "DataMapperId",
     isRowHeader: true
   },
-  { id: "columns", header: "Columns", cell: dm => dm.Columns.join(", ") },
+  { id: "columns", header: "Columns", cell: columnsText },
   {
     id: "format",
     header: "Format",
@@ -34,18 +54,13 @@ const columnDefinitions = [
   {
     id: "parameters",
     header: "Query Executor Parameters",
-    cell: dm => {
-      const qep = dm.QueryExecutorParameters;
-      const pk = qep.PartitionKeys;
-      return (
-        <>
-          {qep.DataCatalogProvider}: {qep.Database}/{qep.Table}
-          <br />
-          (partition keys: {pk ? (isEmpty(pk) ? "None" : pk.join(", ")) : "ALL"}
-          )
-        </>
-      );
-    }
+    cell: dm => (
+      <>
+        {catalogText(dm)}
+        <br />
+        (partition keys: {partitionKeysText(dm)})
+      </>
+    )
   },
   {
     id: "location",
@@ -156,6 +171,13 @@ const DataMappers = ({ gateway, navigate, notify }) => {
   const { items, actions, collectionProps, filterProps, paginationProps } =
     useCollection(dataMappers, {
       filtering: {
+        // The default filter ignores arrays and nested objects
+        filteringFunction: (dm, text) =>
+          displayedText(dm).some(x =>
+            String(x ?? "")
+              .toLowerCase()
+              .includes(text.toLowerCase())
+          ),
         empty: (
           <EmptyState
             title="No Data Mappers"
