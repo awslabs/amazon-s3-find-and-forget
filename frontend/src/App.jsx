@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentUser, signOut } from "aws-amplify/auth";
 import { Hub } from "aws-amplify/utils";
+import Alert from "@cloudscape-design/components/alert";
 import AppLayout from "@cloudscape-design/components/app-layout";
 import BreadcrumbGroup from "@cloudscape-design/components/breadcrumb-group";
+import Button from "@cloudscape-design/components/button";
 import Flashbar from "@cloudscape-design/components/flashbar";
 import SideNavigation from "@cloudscape-design/components/side-navigation";
 import Spinner from "@cloudscape-design/components/spinner";
@@ -113,28 +115,46 @@ const identity = {
   logo: { src: logo, alt: "AWS" }
 };
 
+// There are no tokens, or Amplify dropped them after one of these errors. Any
+// other failure (network, throttling) is transient: the session is still there
+const sessionEnded = e =>
+  /^(UserUnAuthenticated|NotAuthorized|TokenRevoked|UserNotFound|PasswordResetRequired|UserNotConfirmed|RefreshTokenReuse)Exception/.test(
+    e?.name
+  );
+
 let flashCount = 0;
 
 const App = () => {
   // undefined: loading, null: signed out
   const [user, setUser] = useState(undefined);
+  const [sessionError, setSessionError] = useState(undefined);
   const [flashes, setFlashes] = useState([]);
   const path = usePath();
 
-  useEffect(() => {
-    const checkUser = () =>
-      getCurrentUser()
-        .then(setUser)
-        .catch(() => setUser(null));
+  const checkUser = useCallback(() => {
+    setSessionError(undefined);
+    return getCurrentUser()
+      .then(setUser)
+      .catch(e =>
+        sessionEnded(e)
+          ? setUser(null)
+          : setSessionError(e.message || String(e))
+      );
+  }, []);
 
+  useEffect(() => {
     checkUser();
     return Hub.listen("auth", ({ payload }) => {
-      if (payload.event === "signedOut") setUser(null);
-      // A failed refresh can be a network blip: only sign out if the session is gone
-      if (["signedIn", "tokenRefresh_failure"].includes(payload.event))
-        checkUser();
+      if (payload.event === "signedIn") checkUser();
+      // getCurrentUser would try to refresh the tokens again from here
+      if (
+        payload.event === "signedOut" ||
+        (payload.event === "tokenRefresh_failure" &&
+          sessionEnded(payload.data?.error))
+      )
+        setUser(null);
     });
-  }, []);
+  }, [checkUser]);
 
   useEffect(() => {
     setFlashes(items => items.filter(x => x.path === path));
@@ -148,6 +168,22 @@ const App = () => {
     ]);
   }, []);
 
+  if (!user && sessionError)
+    return (
+      <>
+        <TopNavigation identity={identity} />
+        <div style={{ maxWidth: 480, margin: "0 auto", padding: "40px 20px" }}>
+          <Alert
+            type="error"
+            header="Unable to check your session"
+            action={<Button onClick={checkUser}>Retry</Button>}
+          >
+            {sessionError}
+          </Alert>
+        </div>
+      </>
+    );
+
   if (user === undefined)
     return (
       <div style={{ padding: 40, textAlign: "center" }}>
@@ -159,13 +195,7 @@ const App = () => {
     return (
       <>
         <TopNavigation identity={identity} />
-        <SignIn
-          onSignedIn={() =>
-            getCurrentUser()
-              .then(setUser)
-              .catch(() => setUser(null))
-          }
-        />
+        <SignIn onSignedIn={checkUser} />
       </>
     );
 

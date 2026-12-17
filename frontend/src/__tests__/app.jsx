@@ -28,9 +28,14 @@ vi.mock("../utils/gateway", () => ({
   }
 }));
 
-const notSignedIn = Object.assign(new Error("User needs to be authenticated"), {
-  name: "UserUnAuthenticatedException"
-});
+const namedError = (name, message) =>
+  Object.assign(new Error(message), { name });
+
+const notSignedIn = namedError(
+  "UserUnAuthenticatedException",
+  "User needs to be authenticated"
+);
+const throttled = namedError("TooManyRequestsException", "Rate exceeded");
 
 const goTo = hash =>
   act(() => {
@@ -38,8 +43,8 @@ const goTo = hash =>
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
 
-const emitAuthEvent = event =>
-  act(() => Hub.listen.mock.calls[0][1]({ payload: { event } }));
+const emitAuthEvent = (event, data) =>
+  act(() => Hub.listen.mock.calls[0][1]({ payload: { event, data } }));
 
 const heading = name => screen.findByRole("heading", { level: 1, name });
 
@@ -131,16 +136,37 @@ describe("App", () => {
     expect(await heading("Sign in")).toBeInTheDocument();
   });
 
-  it("keeps the session when a token refresh fails but the user is still signed in", async () => {
+  it("keeps the session when a token refresh fails for a transient reason", async () => {
     render(<App />);
     await heading("Dashboard");
 
-    await emitAuthEvent("tokenRefresh_failure");
-    await waitFor(() => expect(getCurrentUser).toHaveBeenCalledTimes(2));
+    await emitAuthEvent("tokenRefresh_failure", { error: throttled });
     expect(await heading("Dashboard")).toBeInTheDocument();
 
-    getCurrentUser.mockRejectedValue(notSignedIn);
-    await emitAuthEvent("tokenRefresh_failure");
+    await emitAuthEvent("tokenRefresh_failure", {
+      error: namedError("NotAuthorizedException", "Refresh Token has expired")
+    });
     expect(await heading("Sign in")).toBeInTheDocument();
+    expect(getCurrentUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers to retry when the session cannot be checked", async () => {
+    const user = userEvent.setup();
+    getCurrentUser.mockRejectedValue(throttled);
+    render(<App />);
+
+    expect(
+      await screen.findByText("Unable to check your session")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Rate exceeded")).toBeInTheDocument();
+
+    await emitAuthEvent("tokenRefresh_failure", { error: throttled });
+    expect(getCurrentUser).toHaveBeenCalledTimes(1);
+
+    getCurrentUser.mockResolvedValue({ username: "admin" });
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await heading("Dashboard")).toBeInTheDocument();
+    expect(getCurrentUser).toHaveBeenCalledTimes(2);
   });
 });
