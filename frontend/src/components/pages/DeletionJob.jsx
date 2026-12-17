@@ -196,6 +196,7 @@ const DeletionJob = ({ gateway, jobId }) => {
 
   const applyFilters = () => {
     setJobEvents([]);
+    setNextStart(undefined);
     setEventFilters(
       eventNameFilter === ""
         ? []
@@ -337,9 +338,9 @@ const DeletionJob = ({ gateway, jobId }) => {
             <Box textAlign="center">
               {eventsLoading ? (
                 <Spinner />
-              ) : nextStart ? (
+              ) : nextStart || eventsErrorDetails ? (
                 <Button onClick={() => loadEvents(nextStart, eventFilters)}>
-                  Load More
+                  {eventsErrorDetails ? "Retry" : "Load More"}
                 </Button>
               ) : (
                 "All events loaded"

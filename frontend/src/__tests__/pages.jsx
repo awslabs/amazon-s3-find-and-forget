@@ -441,6 +441,50 @@ describe("DeletionJob", () => {
     );
   });
 
+  it("restarts from the first page when a filtered request fails", async () => {
+    const getJobEvents = vi
+      .fn()
+      .mockResolvedValueOnce({
+        JobEvents: [{ Id: "job-1", Sk: "1#1", EventName: "JobStarted" }],
+        NextStart: "1#1"
+      })
+      .mockRejectedValueOnce(serverError)
+      .mockResolvedValue({
+        JobEvents: [{ Id: "job-1", Sk: "9#1", EventName: "QuerySucceeded" }]
+      });
+    const { user } = setup(DeletionJob, { getJobEvents }, { jobId: "job-1" });
+    const filters = [
+      { key: "EventName", value: "QuerySucceeded", operator: "=" }
+    ];
+    expect(
+      await screen.findByRole("button", { name: "Load More" })
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText("Filter by event name"),
+      "QuerySucceeded"
+    );
+    await user.click(button("Filter"));
+
+    expect(
+      await screen.findByText("Unable to Load Events")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Load More" })
+    ).not.toBeInTheDocument();
+
+    await user.click(button("Retry"));
+
+    expect(await screen.findByText("QuerySucceeded")).toBeInTheDocument();
+    expect(getJobEvents).toHaveBeenLastCalledWith(
+      "job-1",
+      undefined,
+      20,
+      filters
+    );
+    expect(screen.getByText("All events loaded")).toBeInTheDocument();
+  });
+
   it("shows the countdown for a running job", async () => {
     setup(
       DeletionJob,
